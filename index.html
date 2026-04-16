@@ -1,0 +1,984 @@
+<!DOCTYPE html>
+<html lang="en" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Event Invitation Sender — Bulk WhatsApp Messaging</title>
+  <meta name="description" content="A simple, intuitive dashboard for sending bulk WhatsApp event invitations to your contact list." />
+
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwindcss.config = {
+      theme: {
+        extend: {
+          colors: {
+            primary: {
+              50:  '#f0fdfa', 100: '#ccfbf1', 200: '#99f6e4',
+              300: '#5eead4', 400: '#2dd4bf', 500: '#14b8a6',
+              600: '#0d9488', 700: '#0f766e', 800: '#115e59', 900: '#134e4a',
+            },
+          },
+          fontFamily: { sans: ['Inter', 'system-ui', 'sans-serif'] },
+        },
+      },
+    }
+  </script>
+
+  <!-- Socket.IO client (auto-served by backend) -->
+  <script src="/socket.io/socket.io.js"></script>
+  <!-- PapaParse for CSV -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+  <!-- SheetJS for Excel -->
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+
+  <!-- Google Font -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+
+  <style>
+    #activity-log::-webkit-scrollbar { width: 8px; }
+    #activity-log::-webkit-scrollbar-track { background: #f1f5f9; border-radius: 4px; }
+    #activity-log::-webkit-scrollbar-thumb { background: #94a3b8; border-radius: 4px; }
+
+    .drop-zone { transition: border-color .3s, background-color .3s, transform .2s; }
+    .drop-zone:hover { border-color: #14b8a6; background-color: #f0fdfa; transform: scale(1.003); }
+
+    @keyframes gentle-pulse { 0%,100%{opacity:1} 50%{opacity:.6} }
+    .pulse-dot { animation: gentle-pulse 2s ease-in-out infinite; }
+
+    @keyframes shine { 0%{left:-40%} 100%{left:120%} }
+    .progress-shine::after {
+      content:''; position:absolute; top:0; left:-40%; width:40%; height:100%;
+      background:linear-gradient(90deg,transparent,rgba(255,255,255,.35),transparent);
+      animation: shine 2.5s ease-in-out infinite;
+    }
+
+    .card { animation: fadeUp .5s ease-out both; }
+    .card:nth-child(1){animation-delay:.05s} .card:nth-child(2){animation-delay:.15s}
+    .card:nth-child(3){animation-delay:.25s} .card:nth-child(4){animation-delay:.35s}
+    @keyframes fadeUp { from{opacity:0;transform:translateY(24px)} to{opacity:1;transform:translateY(0)} }
+
+    .btn-press:active { transform: scale(0.97); }
+
+    @keyframes dot-pulse {
+      0%,100%{box-shadow:0 0 0 0 rgba(34,197,94,.45)}
+      50%{box-shadow:0 0 0 6px rgba(34,197,94,0)}
+    }
+    .dot-connected { animation: dot-pulse 2.5s ease-in-out infinite; }
+
+    /* Modal animation */
+    @keyframes modalIn { from{opacity:0;transform:scale(.94) translateY(12px)} to{opacity:1;transform:scale(1) translateY(0)} }
+    .modal-box { animation: modalIn .25s ease-out; }
+
+    /* QR scanning line */
+    @keyframes scan { 0%{top:8px} 100%{top:calc(100% - 8px)} }
+    .qr-scan-line { animation: scan 2s ease-in-out infinite alternate; }
+
+    /* Spinner */
+    @keyframes spin { to{transform:rotate(360deg)} }
+    .spinner { animation: spin .8s linear infinite; }
+
+    /* Phone card hover */
+    .phone-card { transition: box-shadow .2s, border-color .2s; }
+    .phone-card:hover { box-shadow: 0 4px 16px rgba(0,0,0,.08); }
+
+    /* Disabled button style */
+    button:disabled { opacity: .5; cursor: not-allowed; }
+
+    /* Scrollable phone grid */
+    #phone-grid-wrapper { max-height: none; }
+  </style>
+</head>
+
+<body class="bg-gray-50 font-sans text-gray-800 antialiased min-h-screen">
+
+<!-- ═══ HEADER ═══ -->
+<header class="bg-white border-b border-gray-200 sticky top-0 z-50 shadow-sm">
+  <div class="max-w-4xl mx-auto px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-3">
+    <div class="flex items-center gap-3">
+      <div style="background:#ccfbf1;color:#0f766e" class="rounded-xl p-2.5">
+        <svg class="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"/>
+        </svg>
+      </div>
+      <h1 class="text-2xl sm:text-3xl font-bold text-gray-900 tracking-tight">Event Invitation Sender</h1>
+    </div>
+    <div id="status-badge" class="flex items-center gap-2.5 rounded-full px-5 py-2.5 text-lg font-semibold select-none" style="background:#f0fdfa;border:1px solid #99f6e4;color:#0f766e">
+      <span class="relative flex h-3.5 w-3.5">
+        <span class="pulse-dot absolute inline-flex h-full w-full rounded-full" style="background:#2dd4bf"></span>
+        <span class="relative inline-flex rounded-full h-3.5 w-3.5" style="background:#14b8a6"></span>
+      </span>
+      <span id="status-text">Ready</span>
+    </div>
+  </div>
+</header>
+
+<!-- ═══ MAIN ═══ -->
+<main class="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-8">
+
+  <!-- STEP 1: Upload -->
+  <section class="card bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden" id="step-upload">
+    <div class="px-6 py-4 flex items-center gap-3" style="background:linear-gradient(to right,#0d9488,#14b8a6)">
+      <span class="flex items-center justify-center w-10 h-10 rounded-full text-white text-xl font-bold" style="background:rgba(255,255,255,.2)">1</span>
+      <h2 class="text-xl sm:text-2xl font-bold text-white">Upload Contact List</h2>
+    </div>
+    <div class="p-6 sm:p-8 space-y-5">
+      <div id="drop-zone" class="drop-zone border-2 border-dashed border-gray-300 rounded-xl p-10 text-center cursor-pointer group">
+        <input type="file" id="file-input" accept=".csv,.xlsx,.xls" class="hidden" />
+        <div class="flex flex-col items-center gap-3">
+          <div class="bg-gray-100 group-hover:bg-teal-50 rounded-full p-4 transition-colors duration-300">
+            <svg class="w-10 h-10 text-gray-400 group-hover:text-teal-500 transition-colors" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.6">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/>
+            </svg>
+          </div>
+          <p class="text-lg sm:text-xl font-semibold text-gray-600">Drag &amp; drop your Excel or CSV file here</p>
+          <p class="text-base text-gray-400">or</p>
+          <button id="btn-choose-file" class="btn-press inline-flex items-center gap-2 text-white text-lg font-semibold px-8 py-3.5 rounded-xl shadow-md hover:shadow-lg transition-all duration-200 focus:outline-none" style="background:#0d9488" onmouseover="this.style.background='#0f766e'" onmouseout="this.style.background='#0d9488'">
+            <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/>
+            </svg>
+            Choose Excel / CSV File
+          </button>
+        </div>
+      </div>
+      <!-- Upload success — hidden until a file is chosen -->
+      <div id="upload-success" class="hidden flex items-center gap-4 bg-green-50 border border-green-200 rounded-xl px-6 py-4 text-lg">
+        <span class="flex-shrink-0 flex items-center justify-center w-10 h-10 bg-green-100 rounded-full">
+          <svg class="w-6 h-6 text-green-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
+        </span>
+        <div>
+          <p class="font-bold text-green-800" id="upload-filename"></p>
+          <p class="text-green-600 font-medium" id="upload-count"></p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- STEP 2: Message -->
+  <section class="card bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden" id="step-message">
+    <div class="px-6 py-4 flex items-center gap-3" style="background:linear-gradient(to right,#0d9488,#14b8a6)">
+      <span class="flex items-center justify-center w-10 h-10 rounded-full text-white text-xl font-bold" style="background:rgba(255,255,255,.2)">2</span>
+      <h2 class="text-xl sm:text-2xl font-bold text-white">Write Your Message</h2>
+    </div>
+    <div class="p-6 sm:p-8 space-y-5">
+      <div class="flex items-start gap-3 bg-amber-50 border border-amber-200 rounded-xl px-5 py-4">
+        <span class="flex-shrink-0 text-2xl mt-0.5">💡</span>
+        <p class="text-base sm:text-lg text-amber-800">
+          <span class="font-bold">Tip:</span> Type <code class="bg-amber-100 text-amber-900 px-2 py-0.5 rounded font-mono text-base">{{name}}</code> to automatically insert the person's name.
+        </p>
+      </div>
+      <textarea id="message-body" rows="6"
+        class="w-full text-lg border-2 border-gray-200 rounded-xl p-5 outline-none resize-y transition-all duration-200 placeholder:text-gray-400"
+        style="font-family:inherit"
+        placeholder="Type your message here. Use {{name}} to insert each person's name automatically."
+        onfocus="this.style.borderColor='#14b8a6'" onblur="this.style.borderColor='#e5e7eb'"
+        ></textarea>
+      <div class="flex items-center gap-4">
+        <button id="btn-preview" class="btn-press inline-flex items-center gap-2 bg-gray-100 hover:bg-gray-200 text-gray-700 text-lg font-semibold px-6 py-3 rounded-xl border border-gray-200 transition-all duration-200 focus:outline-none">
+          <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
+            <path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/>
+          </svg>
+          Preview Message
+        </button>
+        <span class="text-base text-gray-400" id="char-count">220 characters</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- STEP 3: Linked Accounts -->
+  <section class="card bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden" id="step-accounts">
+    <div class="px-6 py-4 flex items-center justify-between" style="background:linear-gradient(to right,#0d9488,#14b8a6)">
+      <div class="flex items-center gap-3">
+        <span class="flex items-center justify-center w-10 h-10 rounded-full text-white text-xl font-bold" style="background:rgba(255,255,255,.2)">3</span>
+        <h2 class="text-xl sm:text-2xl font-bold text-white">Linked WhatsApp Accounts</h2>
+      </div>
+      <div class="flex items-center gap-2 text-white text-sm font-medium" style="background:rgba(255,255,255,.15);border-radius:8px;padding:6px 12px">
+        <span id="connected-count">5</span> of <span id="total-count">7</span> connected
+      </div>
+    </div>
+
+    <div class="p-6 sm:p-8 space-y-5">
+      <p class="text-lg text-gray-500">Messages are distributed across these accounts to avoid WhatsApp rate limits.</p>
+
+      <!-- Phone Grid -->
+      <div id="phone-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-4"></div>
+
+      <!-- Add Device Button -->
+      <button id="btn-add-device" class="btn-press w-full flex items-center justify-center gap-3 border-2 border-dashed border-gray-300 hover:border-teal-400 hover:bg-teal-50 text-gray-500 hover:text-teal-700 text-lg font-semibold py-4 rounded-xl transition-all duration-200 focus:outline-none mt-2">
+        <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/>
+        </svg>
+        Add Another Phone / Device
+      </button>
+    </div>
+  </section>
+
+  <!-- STEP 4: Sending Controls -->
+  <section class="card bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden" id="step-send">
+    <div class="px-6 py-4 flex items-center gap-3" style="background:linear-gradient(to right,#0d9488,#14b8a6)">
+      <span class="flex items-center justify-center w-10 h-10 rounded-full text-white text-xl font-bold" style="background:rgba(255,255,255,.2)">4</span>
+      <h2 class="text-xl sm:text-2xl font-bold text-white">Send Invitations</h2>
+    </div>
+    <div class="p-6 sm:p-8 space-y-6">
+      <div class="flex flex-col sm:flex-row gap-4">
+        <button id="btn-start" class="btn-press flex-1 flex items-center justify-center gap-3 text-white text-xl sm:text-2xl font-bold px-8 py-5 rounded-2xl shadow-lg hover:shadow-xl transition-all duration-200 focus:outline-none" style="background:#0d9488" onmouseover="if(!this.disabled)this.style.background='#0f766e'" onmouseout="if(!this.disabled)this.style.background='#0d9488'">
+          <svg class="w-7 h-7" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"/>
+          </svg>
+          Start Sending
+        </button>
+        <button id="btn-pause" class="btn-press flex items-center justify-center gap-3 text-white text-xl font-bold px-8 py-5 rounded-2xl shadow-lg hover:shadow-xl transition-all duration-200 focus:outline-none" style="background:#f59e0b" onmouseover="if(!this.disabled)this.style.background='#d97706'" onmouseout="if(!this.disabled)this.style.background='#f59e0b'" disabled>
+          <svg class="w-6 h-6" fill="currentColor" viewBox="0 0 24 24">
+            <rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>
+          </svg>
+          Pause
+        </button>
+      </div>
+
+      <div class="space-y-3">
+        <div class="flex items-end justify-between">
+          <p class="text-xl sm:text-2xl font-bold text-gray-800" id="progress-text">
+            Sent: <span style="color:#0d9488">0</span> out of <span class="text-gray-600">0</span>
+          </p>
+          <p class="text-lg font-semibold" style="color:#0d9488" id="progress-percent">0%</p>
+        </div>
+        <div class="w-full bg-gray-200 rounded-full h-6 overflow-hidden relative">
+          <div id="progress-bar" class="progress-shine h-6 rounded-full transition-all duration-700 ease-out relative" style="width:0%;background:linear-gradient(to right,#14b8a6,#2dd4bf)"></div>
+        </div>
+      </div>
+
+      <!-- Batch Status Panel -->
+      <div id="batch-status-panel">
+        <h3 class="text-lg font-bold text-gray-700 mb-3 flex items-center gap-2">
+          <svg class="w-5 h-5 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 10h16M4 14h16M4 18h16"/>
+          </svg>
+          Device Batch Status
+        </h3>
+        <div id="batch-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-2"></div>
+      </div>
+
+      <div>
+        <h3 class="text-lg font-bold text-gray-700 mb-3 flex items-center gap-2">
+          <svg class="w-5 h-5 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/>
+          </svg>
+          Activity Log
+        </h3>
+        <div id="activity-log" class="bg-gray-50 border border-gray-200 rounded-xl p-4 h-56 overflow-y-auto space-y-2 text-base font-mono"></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="border-t border-gray-200 bg-white mt-8">
+  <div class="max-w-4xl mx-auto px-6 py-5 text-center text-base text-gray-400">
+    Event Invitation Sender &middot; Simple &amp; Reliable Bulk Messaging
+  </div>
+</footer>
+
+
+<!-- ═══ QR CODE MODAL ═══ -->
+<div id="qr-modal" class="fixed inset-0 z-[200] flex items-center justify-center p-4 hidden">
+  <div id="qr-backdrop" class="absolute inset-0 bg-black/50 backdrop-blur-sm"></div>
+  <div class="modal-box relative bg-white rounded-3xl shadow-2xl w-full max-w-sm overflow-hidden">
+    <!-- Header -->
+    <div class="px-6 py-5 flex items-center justify-between" style="background:linear-gradient(to right,#0d9488,#14b8a6)">
+      <div>
+        <p class="text-white font-bold text-xl" id="qr-phone-label">Phone 4</p>
+        <p class="text-teal-100 text-sm">Scan with WhatsApp on your phone</p>
+      </div>
+      <button id="qr-close" class="text-white/80 hover:text-white transition-colors p-1 rounded-lg">
+        <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+      </button>
+    </div>
+
+    <!-- Steps -->
+    <div class="px-6 pt-5 pb-2">
+      <p class="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-3">How to connect:</p>
+      <ol class="space-y-2 text-base text-gray-600 mb-5">
+        <li class="flex items-start gap-2"><span class="font-bold text-teal-600 flex-shrink-0">1.</span> Open WhatsApp on your phone</li>
+        <li class="flex items-start gap-2"><span class="font-bold text-teal-600 flex-shrink-0">2.</span> Tap <strong>Menu</strong> (⋮) → <strong>Linked Devices</strong></li>
+        <li class="flex items-start gap-2"><span class="font-bold text-teal-600 flex-shrink-0">3.</span> Tap <strong>"Link a Device"</strong> and scan the QR code below</li>
+      </ol>
+    </div>
+
+    <!-- QR Container -->
+    <div class="flex flex-col items-center px-6 pb-4">
+      <div id="qr-loading" class="flex flex-col items-center justify-center gap-3 py-8">
+        <svg class="spinner w-10 h-10" style="color:#14b8a6" fill="none" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3" stroke-dasharray="40" stroke-dashoffset="10" opacity=".3"/>
+          <path stroke="currentColor" stroke-width="3" stroke-linecap="round" d="M12 2a10 10 0 0110 10"/>
+        </svg>
+        <p class="text-gray-500 font-medium">Generating QR code…</p>
+      </div>
+
+      <!-- QR Code Box -->
+      <div id="qr-box-wrapper" class="hidden flex-col items-center gap-3 w-full">
+        <div class="relative rounded-2xl overflow-hidden p-3 border-2 border-teal-200 bg-white shadow-inner" style="width:220px;height:220px">
+          <div id="qr-code-canvas" style="width:196px;height:196px"></div>
+          <!-- scanning line effect -->
+          <div class="qr-scan-line absolute left-2 right-2 h-0.5 rounded-full" style="background:linear-gradient(to right,transparent,#14b8a6,transparent);position:absolute;top:8px"></div>
+        </div>
+        <div class="flex items-center gap-2 text-sm text-gray-500">
+          <svg class="w-4 h-4 text-amber-500 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+          <span>QR code expires in <strong id="qr-countdown" class="text-gray-700">60</strong> seconds</span>
+        </div>
+        <button id="btn-refresh-qr" class="btn-press inline-flex items-center gap-2 text-sm font-semibold px-4 py-2 rounded-lg border-2 border-gray-200 hover:bg-gray-50 text-gray-600 transition-all" style="display:none">
+          <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+          Refresh QR Code
+        </button>
+      </div>
+
+
+    </div>
+  </div>
+</div>
+
+
+<!-- ═══ MANAGE DEVICE MODAL ═══ -->
+<div id="manage-modal" class="fixed inset-0 z-[200] flex items-center justify-center p-4 hidden">
+  <div id="manage-backdrop" class="absolute inset-0 bg-black/50 backdrop-blur-sm"></div>
+  <div class="modal-box relative bg-white rounded-3xl shadow-2xl w-full max-w-sm overflow-hidden">
+    <div class="px-6 py-5 flex items-center justify-between" style="background:linear-gradient(to right,#0d9488,#14b8a6)">
+      <div>
+        <p class="text-white font-bold text-xl" id="manage-phone-label">Phone 1</p>
+        <p class="text-teal-100 text-sm flex items-center gap-1.5">
+          <span class="inline-block w-2 h-2 rounded-full bg-green-300"></span>
+          Connected &amp; Active
+        </p>
+      </div>
+      <button id="manage-close" class="text-white/80 hover:text-white transition-colors p-1 rounded-lg">
+        <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+      </button>
+    </div>
+
+    <div class="p-6 space-y-3">
+      <!-- Stats -->
+      <div class="grid grid-cols-2 gap-3 mb-2">
+        <div class="bg-gray-50 rounded-xl p-4 text-center">
+          <p class="text-2xl font-bold" style="color:#0d9488" id="manage-sent-count">128</p>
+          <p class="text-sm text-gray-500 font-medium">Messages Sent</p>
+        </div>
+        <div class="bg-gray-50 rounded-xl p-4 text-center">
+          <p class="text-2xl font-bold text-gray-700" id="manage-uptime">3h 42m</p>
+          <p class="text-sm text-gray-500 font-medium">Session Time</p>
+        </div>
+      </div>
+
+      <!-- Actions -->
+      <button id="btn-pause-device" class="btn-press w-full flex items-center justify-center gap-3 font-semibold text-base py-3.5 rounded-xl border-2 border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 transition-all">
+        <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+        Pause This Device
+      </button>
+
+      <button id="btn-disconnect-device" class="btn-press w-full flex items-center justify-center gap-3 font-semibold text-base py-3.5 rounded-xl border-2 border-red-200 bg-red-50 text-red-600 hover:bg-red-100 transition-all">
+        <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/>
+        </svg>
+        Disconnect This Phone
+      </button>
+
+      <button id="btn-remove-device" class="btn-press w-full flex items-center justify-center gap-3 font-semibold text-base py-3.5 rounded-xl border-2 border-gray-200 bg-gray-50 text-gray-500 hover:bg-gray-100 transition-all">
+        <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
+        </svg>
+        Remove Device Slot
+      </button>
+    </div>
+  </div>
+</div>
+
+
+<!-- ═══ PREVIEW MODAL ═══ -->
+<div id="preview-modal" class="fixed inset-0 z-[200] flex items-center justify-center p-4 hidden">
+  <div id="modal-backdrop" class="absolute inset-0 bg-black/40 backdrop-blur-sm"></div>
+  <div class="modal-box relative bg-white rounded-3xl shadow-2xl max-w-md w-full overflow-hidden">
+    <div class="px-6 py-4 flex items-center gap-3" style="background:#0d9488">
+      <div class="w-10 h-10 rounded-full flex items-center justify-center text-white font-bold text-lg" style="background:rgba(255,255,255,.2)">R</div>
+      <div>
+        <p class="text-white font-bold text-lg">Rahul</p>
+        <p class="text-teal-200 text-sm">online</p>
+      </div>
+    </div>
+    <div class="p-6">
+      <div class="bg-green-50 border border-green-200 rounded-2xl rounded-tl-md px-5 py-4 text-base text-gray-800 leading-relaxed whitespace-pre-wrap" id="preview-bubble"></div>
+      <p class="text-right text-xs text-gray-400 mt-2">Just now ✓✓</p>
+    </div>
+    <div class="px-6 pb-5">
+      <button id="btn-close-preview" class="btn-press w-full bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold text-lg py-3 rounded-xl transition-all focus:outline-none">Close Preview</button>
+    </div>
+  </div>
+</div>
+
+
+<!-- ═══ JAVASCRIPT ═══ -->
+<script>
+// ══════════════════════════════════════════════
+// SOCKET.IO CONNECTION
+// ══════════════════════════════════════════════
+const socket = io();
+
+// ══════════════════════════════════════════════
+// STATE
+// ══════════════════════════════════════════════
+let phones = [];
+let nextPhoneId = 1;
+let activePhoneId = null;
+let qrCountdownTimer = null;
+let contacts = [];
+let sending = false, paused = false, sent = 0, total = 0;
+let sendQueue = [];
+let sendTimer = null;
+
+const BATCH_LIMIT = 50;
+const COOLDOWN_SECS = 45 * 60;
+const MSG_INTERVAL = 2000;
+const deviceState = {};
+
+function getDeviceState(id) {
+  if (!deviceState[id]) deviceState[id] = { batchSent:0, onCooldown:false, cooldownRemaining:0, cooldownTimer:null };
+  return deviceState[id];
+}
+
+// ── Persistence ──
+function loadPhones() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('wa_phones') || '[]');
+    if (saved.length) {
+      phones = saved.map(p => ({ id:p.id, connected:false, sentCount:0, uptime:'—' }));
+      nextPhoneId = Math.max(...phones.map(p=>p.id)) + 1;
+    }
+  } catch(e) {}
+}
+function savePhones() {
+  localStorage.setItem('wa_phones', JSON.stringify(phones.map(p=>({id:p.id}))));
+}
+loadPhones();
+
+// ══════════════════════════════════════════════
+// COUNTERS & GRID
+// ══════════════════════════════════════════════
+function updateCounters() {
+  document.getElementById('connected-count').textContent = phones.filter(p=>p.connected).length;
+  document.getElementById('total-count').textContent = phones.length;
+}
+
+function renderPhoneGrid() {
+  const grid = document.getElementById('phone-grid');
+  grid.innerHTML = '';
+  phones.forEach(phone => {
+    const card = document.createElement('div');
+    card.className = 'phone-card flex items-center gap-4 p-4 rounded-xl border-2 transition-all duration-200';
+    card.style.cssText = phone.connected ? 'border-color:#bbf7d0;background:#f0fdf4' : 'border-color:#fecaca;background:#fff1f2';
+    if (phone.connected) {
+      card.innerHTML = `
+        <div style="background:white;border:1px solid #e5e7eb;border-radius:12px;width:48px;height:48px;display:flex;align-items:center;justify-content:center;flex-shrink:0">
+          <svg width="28" height="28" fill="none" viewBox="0 0 24 24" stroke="#6b7280" stroke-width="1.6"><path stroke-linecap="round" stroke-linejoin="round" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z"/></svg>
+        </div>
+        <div style="flex:1;min-width:0">
+          <p style="font-size:1.1rem;font-weight:700;color:#1f2937">Phone ${phone.id}${phone.phoneNumber ? ' <span style="font-weight:500;color:#6b7280;font-size:.85rem">(+'+phone.phoneNumber+')</span>' : ''}</p>
+          <p style="font-size:.95rem;font-weight:600;color:#16a34a;display:flex;align-items:center;gap:6px">
+            <span class="dot-connected" style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#22c55e"></span>
+            Connected · ${phone.sentCount} sent
+          </p>
+        </div>
+        <button class="btn-press" data-action="manage" data-id="${phone.id}"
+          style="background:#f0fdf4;border:2px solid #bbf7d0;color:#15803d;font-weight:700;font-size:.9rem;padding:8px 14px;border-radius:10px;cursor:pointer;white-space:nowrap;transition:all .2s"
+          onmouseover="this.style.background='#dcfce7'" onmouseout="this.style.background='#f0fdf4'">⚙ Manage</button>`;
+    } else {
+      card.innerHTML = `
+        <div style="background:white;border:1px solid #e5e7eb;border-radius:12px;width:48px;height:48px;display:flex;align-items:center;justify-content:center;flex-shrink:0">
+          <svg width="28" height="28" fill="none" viewBox="0 0 24 24" stroke="#9ca3af" stroke-width="1.6"><path stroke-linecap="round" stroke-linejoin="round" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z"/></svg>
+        </div>
+        <div style="flex:1;min-width:0">
+          <p style="font-size:1.1rem;font-weight:700;color:#1f2937">Phone ${phone.id}</p>
+          <p style="font-size:.95rem;font-weight:600;color:#ef4444;display:flex;align-items:center;gap:6px">
+            <span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#f87171"></span>
+            Not Connected
+          </p>
+        </div>
+        <button class="btn-press" data-action="scan" data-id="${phone.id}"
+          style="background:#0d9488;color:white;font-weight:700;font-size:.9rem;padding:10px 16px;border-radius:10px;border:none;cursor:pointer;white-space:nowrap;box-shadow:0 2px 8px rgba(13,148,136,.35);transition:all .2s"
+          onmouseover="this.style.background='#0f766e';this.style.transform='scale(1.03)'"
+          onmouseout="this.style.background='#0d9488';this.style.transform='scale(1)'">
+          📱 Scan QR Code
+        </button>`;
+    }
+    grid.appendChild(card);
+  });
+
+  // Attach events via delegation on grid
+  grid.querySelectorAll('button[data-action="scan"]').forEach(btn => {
+    btn.addEventListener('click', () => openQrModal(parseInt(btn.dataset.id)));
+  });
+  grid.querySelectorAll('button[data-action="manage"]').forEach(btn => {
+    btn.addEventListener('click', () => openManageModal(parseInt(btn.dataset.id)));
+  });
+
+  updateCounters();
+}
+
+// ══════════════════════════════════════════════
+// SOCKET.IO EVENT HANDLERS
+// ══════════════════════════════════════════════
+socket.on('connect', () => {
+  addLogEntry('🔗', 'Connected to server');
+  // Try to restore previously saved sessions
+  phones.forEach(p => socket.emit('start-session', p.id));
+});
+socket.on('disconnect', () => addLogEntry('⚠️', 'Disconnected from server — retrying…'));
+
+socket.on('all-sessions-status', (statuses) => {
+  for (const [id, d] of Object.entries(statuses)) {
+    const phone = phones.find(p => p.id === parseInt(id));
+    if (phone) {
+      phone.connected = d.status === 'ready';
+      if (d.phoneNumber) phone.phoneNumber = d.phoneNumber;
+    }
+  }
+  renderPhoneGrid();
+});
+
+socket.on('session-qr', ({ phoneId, qr }) => {
+  if (activePhoneId !== phoneId) return;
+  const canvas = document.getElementById('qr-code-canvas');
+  canvas.innerHTML = `<img src="${qr}" style="width:196px;height:196px;border-radius:8px" alt="Scan this QR" />`;
+  document.getElementById('qr-loading').classList.add('hidden');
+  document.getElementById('qr-box-wrapper').classList.remove('hidden');
+  document.getElementById('qr-box-wrapper').style.display = 'flex';
+  document.getElementById('btn-refresh-qr').style.display = 'none';
+  startQRCountdown();
+});
+
+socket.on('session-authenticated', ({ phoneId }) => {
+  if (activePhoneId === phoneId) {
+    clearInterval(qrCountdownTimer);
+    const c = document.getElementById('qr-code-canvas');
+    c.innerHTML = `<div style="width:196px;height:196px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px">
+      <svg class="spinner w-10 h-10" style="color:#14b8a6" fill="none" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3" stroke-dasharray="40" stroke-dashoffset="10" opacity=".3"/><path stroke="currentColor" stroke-width="3" stroke-linecap="round" d="M12 2a10 10 0 0110 10"/></svg>
+      <p style="color:#0d9488;font-weight:600">Authenticated! Loading…</p></div>`;
+  }
+  addLogEntry('🔐', `Phone ${phoneId} authenticated`);
+});
+
+socket.on('session-ready', ({ phoneId, phoneNumber }) => {
+  const phone = phones.find(p => p.id === phoneId);
+  if (phone) { phone.connected = true; phone.sentCount = phone.sentCount || 0; phone.uptime = '0m'; if (phoneNumber) phone.phoneNumber = phoneNumber; }
+  if (activePhoneId === phoneId) closeQrModal();
+  renderPhoneGrid();
+  addLogEntry('📱', `Phone ${phoneId} connected${phoneNumber ? ' (+' + phoneNumber + ')' : ''}`);
+});
+
+socket.on('session-auth-failure', ({ phoneId }) => {
+  if (activePhoneId === phoneId) {
+    clearInterval(qrCountdownTimer);
+    document.getElementById('qr-code-canvas').innerHTML = `<div style="width:196px;height:196px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px">
+      <svg width="40" height="40" fill="none" viewBox="0 0 24 24" stroke="#ef4444" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
+      <p style="color:#ef4444;font-weight:600;font-size:.9rem;text-align:center">Auth failed. Try again.</p></div>`;
+    document.getElementById('btn-refresh-qr').style.display = 'inline-flex';
+  }
+  addLogEntry('❌', `Phone ${phoneId} auth failed`);
+});
+
+socket.on('session-disconnected', ({ phoneId }) => {
+  const phone = phones.find(p => p.id === phoneId);
+  if (phone) phone.connected = false;
+  renderPhoneGrid();
+  addLogEntry('🔌', `Phone ${phoneId} disconnected`);
+});
+
+socket.on('session-error', ({ phoneId, error }) => {
+  if (activePhoneId === phoneId) {
+    document.getElementById('qr-loading').classList.add('hidden');
+    document.getElementById('qr-box-wrapper').classList.remove('hidden');
+    document.getElementById('qr-box-wrapper').style.display = 'flex';
+    document.getElementById('qr-code-canvas').innerHTML = `<div style="width:196px;height:196px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:12px">
+      <svg width="40" height="40" fill="none" viewBox="0 0 24 24" stroke="#ef4444" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
+      <p style="color:#ef4444;font-weight:600;font-size:.85rem;text-align:center">${error}</p></div>`;
+    document.getElementById('btn-refresh-qr').style.display = 'inline-flex';
+  }
+  addLogEntry('❌', `Phone ${phoneId}: ${error}`);
+});
+
+// ══════════════════════════════════════════════
+// QR CODE MODAL
+// ══════════════════════════════════════════════
+function openQrModal(phoneId) {
+  activePhoneId = phoneId;
+  document.getElementById('qr-phone-label').textContent = `Phone ${phoneId}`;
+  document.getElementById('qr-modal').classList.remove('hidden');
+  document.getElementById('qr-loading').classList.remove('hidden');
+  document.getElementById('qr-box-wrapper').classList.add('hidden');
+  document.getElementById('btn-refresh-qr').style.display = 'none';
+  document.getElementById('qr-code-canvas').innerHTML = '';
+  clearInterval(qrCountdownTimer);
+  socket.emit('start-session', phoneId);
+}
+
+function startQRCountdown() {
+  clearInterval(qrCountdownTimer);
+  let secs = 60;
+  document.getElementById('qr-countdown').textContent = secs;
+  qrCountdownTimer = setInterval(() => {
+    secs--;
+    document.getElementById('qr-countdown').textContent = secs;
+    if (secs <= 0) { clearInterval(qrCountdownTimer); document.getElementById('btn-refresh-qr').style.display = 'inline-flex'; }
+  }, 1000);
+}
+
+function closeQrModal() {
+  document.getElementById('qr-modal').classList.add('hidden');
+  clearInterval(qrCountdownTimer);
+}
+document.getElementById('qr-close').addEventListener('click', closeQrModal);
+document.getElementById('qr-backdrop').addEventListener('click', closeQrModal);
+
+document.getElementById('btn-refresh-qr').addEventListener('click', () => {
+  document.getElementById('qr-loading').classList.remove('hidden');
+  document.getElementById('qr-box-wrapper').classList.add('hidden');
+  document.getElementById('btn-refresh-qr').style.display = 'none';
+  clearInterval(qrCountdownTimer);
+  socket.emit('start-session', activePhoneId);
+});
+
+// ══════════════════════════════════════════════
+// MANAGE DEVICE MODAL
+// ══════════════════════════════════════════════
+function openManageModal(phoneId) {
+  activePhoneId = phoneId;
+  const phone = phones.find(p => p.id === phoneId);
+  document.getElementById('manage-phone-label').textContent = `Phone ${phoneId}`;
+  document.getElementById('manage-sent-count').textContent = phone.sentCount;
+  document.getElementById('manage-uptime').textContent = phone.uptime;
+  document.getElementById('manage-modal').classList.remove('hidden');
+}
+function closeManageModal() { document.getElementById('manage-modal').classList.add('hidden'); }
+document.getElementById('manage-close').addEventListener('click', closeManageModal);
+document.getElementById('manage-backdrop').addEventListener('click', closeManageModal);
+
+document.getElementById('btn-disconnect-device').addEventListener('click', () => {
+  socket.emit('disconnect-session', activePhoneId);
+  const phone = phones.find(p => p.id === activePhoneId);
+  if (phone) { phone.connected = false; phone.sentCount = 0; phone.uptime = '—'; }
+  closeManageModal();
+  renderPhoneGrid();
+  addLogEntry('🔌', `Phone ${activePhoneId} disconnected`);
+});
+
+document.getElementById('btn-pause-device').addEventListener('click', () => {
+  addLogEntry('⏸️', `Phone ${activePhoneId} paused temporarily`);
+  closeManageModal();
+});
+
+document.getElementById('btn-remove-device').addEventListener('click', () => {
+  if (phones.length <= 1) { alert('You need at least 1 device slot.'); return; }
+  socket.emit('destroy-session', activePhoneId);
+  phones = phones.filter(p => p.id !== activePhoneId);
+  savePhones();
+  closeManageModal();
+  renderPhoneGrid();
+  addLogEntry('🗑️', `Phone ${activePhoneId} slot removed`);
+});
+
+// ══════════════════════════════════════════════
+// ADD DEVICE
+// ══════════════════════════════════════════════
+document.getElementById('btn-add-device').addEventListener('click', () => {
+  const newPhone = { id: nextPhoneId++, connected: false, sentCount: 0, uptime: '—' };
+  phones.push(newPhone);
+  savePhones();
+  renderPhoneGrid();
+  setTimeout(() => openQrModal(newPhone.id), 200);
+});
+
+// ══════════════════════════════════════════════
+// ACTIVITY LOG
+// ══════════════════════════════════════════════
+const activityLog = document.getElementById('activity-log');
+function addLogEntry(icon, text) {
+  const now = new Date();
+  const time = now.getHours().toString().padStart(2,'0') + ':' + now.getMinutes().toString().padStart(2,'0');
+  const div = document.createElement('div');
+  div.className = 'flex items-start gap-2 text-gray-600 py-1';
+  div.innerHTML = `<span class="flex-shrink-0">${icon}</span><span class="flex-1">${text}</span><span class="text-gray-400 text-sm flex-shrink-0">${time}</span>`;
+  activityLog.prepend(div);
+}
+
+// ══════════════════════════════════════════════
+// CHAR COUNT
+// ══════════════════════════════════════════════
+const messageBody = document.getElementById('message-body');
+const charCount = document.getElementById('char-count');
+function updateCharCount() {
+  const n = messageBody.value.length;
+  charCount.textContent = `${n} character${n !== 1 ? 's' : ''}`;
+}
+messageBody.addEventListener('input', updateCharCount);
+updateCharCount();
+
+// ══════════════════════════════════════════════
+// FILE UPLOAD — Parse CSV / Excel
+// ══════════════════════════════════════════════
+const dropZone = document.getElementById('drop-zone');
+const fileInput = document.getElementById('file-input');
+const btnChoose = document.getElementById('btn-choose-file');
+btnChoose.addEventListener('click', e => { e.stopPropagation(); fileInput.click(); });
+dropZone.addEventListener('click', () => fileInput.click());
+['dragenter','dragover'].forEach(ev => dropZone.addEventListener(ev, e => { e.preventDefault(); dropZone.style.borderColor='#14b8a6'; dropZone.style.background='#f0fdfa'; }));
+['dragleave','drop'].forEach(ev => dropZone.addEventListener(ev, e => { e.preventDefault(); dropZone.style.borderColor=''; dropZone.style.background=''; }));
+
+function cleanPhoneNumber(raw) {
+  if (!raw) return '';
+  let n = raw.toString().replace(/[\s\-\(\)\+\.]/g, '');
+  if (n.startsWith('0')) n = '91' + n.substring(1);
+  if (/^\d{10}$/.test(n)) n = '91' + n;
+  return n;
+}
+
+function processContacts(rows) {
+  const nameKeys = ['name', 'full name', 'first name', 'first_name'];
+  const phoneKeys = ['phone', 'number', 'mobile', 'whatsapp', 'phone number', 'phone_number', 'contact'];
+  
+  contacts = rows.map(row => {
+    let name = '', phone = '';
+    
+    // Find the right keys by checking case-insensitive and space-trimmed headers
+    const rowKeys = Object.keys(row);
+    for (const key of rowKeys) {
+      const cleanKey = key.trim().toLowerCase();
+      if (!name && nameKeys.includes(cleanKey)) {
+        name = String(row[key]).trim();
+      }
+      if (!phone && phoneKeys.includes(cleanKey)) {
+        phone = String(row[key]).trim();
+      }
+    }
+    
+    return { name, phone: cleanPhoneNumber(phone) };
+  }).filter(c => c.phone && c.phone.length >= 10);
+  
+  // Deduplicate
+  const seen = new Set();
+  contacts = contacts.filter(c => { if (seen.has(c.phone)) return false; seen.add(c.phone); return true; });
+  total = contacts.length;
+  sent = 0;
+  updateProgress();
+}
+
+function handleUploadedFile(file) {
+  if (!file) return;
+  const ext = file.name.split('.').pop().toLowerCase();
+  const reader = new FileReader();
+  if (ext === 'csv') {
+    reader.onload = e => {
+      const result = Papa.parse(e.target.result, { header: true, skipEmptyLines: true });
+      processContacts(result.data);
+      document.getElementById('upload-filename').textContent = file.name;
+      document.getElementById('upload-count').textContent = `${contacts.length} contacts loaded`;
+      document.getElementById('upload-success').classList.remove('hidden');
+      addLogEntry('📋', `Loaded ${contacts.length} contacts from ${file.name}`);
+    };
+    reader.readAsText(file);
+  } else if (['xlsx','xls'].includes(ext)) {
+    reader.onload = e => {
+      const wb = XLSX.read(e.target.result, { type: 'array' });
+      const data = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]);
+      processContacts(data);
+      document.getElementById('upload-filename').textContent = file.name;
+      document.getElementById('upload-count').textContent = `${contacts.length} contacts loaded`;
+      document.getElementById('upload-success').classList.remove('hidden');
+      addLogEntry('📋', `Loaded ${contacts.length} contacts from ${file.name}`);
+    };
+    reader.readAsArrayBuffer(file);
+  }
+}
+
+fileInput.addEventListener('change', () => handleUploadedFile(fileInput.files[0]));
+dropZone.addEventListener('drop', e => handleUploadedFile(e.dataTransfer.files[0]));
+
+// ══════════════════════════════════════════════
+// PREVIEW MODAL
+// ══════════════════════════════════════════════
+const previewModal = document.getElementById('preview-modal');
+document.getElementById('btn-preview').addEventListener('click', () => {
+  const sampleName = contacts.length > 0 ? contacts[0].name || 'Rahul' : 'Rahul';
+  document.getElementById('preview-bubble').textContent = messageBody.value.replace(/\{\{name\}\}/g, sampleName);
+  previewModal.classList.remove('hidden');
+});
+document.getElementById('btn-close-preview').addEventListener('click', () => previewModal.classList.add('hidden'));
+document.getElementById('modal-backdrop').addEventListener('click', () => previewModal.classList.add('hidden'));
+
+// ══════════════════════════════════════════════
+// SENDING — Real messages via Socket.IO
+// ══════════════════════════════════════════════
+const btnStart = document.getElementById('btn-start');
+const btnPause = document.getElementById('btn-pause');
+const progressBar = document.getElementById('progress-bar');
+const progressText = document.getElementById('progress-text');
+const progressPct = document.getElementById('progress-percent');
+const statusText = document.getElementById('status-text');
+const statusBadge = document.getElementById('status-badge');
+
+function updateProgress() {
+  const pct = total > 0 ? ((sent / total) * 100).toFixed(1) : '0.0';
+  progressBar.style.width = pct + '%';
+  progressText.innerHTML = `Sent: <span style="color:#0d9488">${sent.toLocaleString()}</span> out of <span class="text-gray-600">${total.toLocaleString()}</span>`;
+  progressPct.textContent = pct + '%';
+}
+
+function setBadge(label, bg, border, color, dotBg) {
+  statusBadge.style.cssText = `background:${bg};border:1px solid ${border};color:${color};display:flex;align-items:center;gap:10px;border-radius:9999px;padding:10px 20px;font-size:1.125rem;font-weight:600;user-select:none`;
+  statusText.textContent = label;
+  const dots = statusBadge.querySelectorAll('span span');
+  if (dots[0]) dots[0].style.background = dotBg;
+  if (dots[1]) dots[1].style.background = dotBg;
+}
+
+function renderBatchGrid() {
+  const grid = document.getElementById('batch-grid');
+  if (!grid) return;
+  grid.innerHTML = '';
+  const activePhones = phones.filter(p => p.connected);
+  if (!sending) { document.getElementById('batch-status-panel').style.display = 'none'; return; }
+  document.getElementById('batch-status-panel').style.display = 'block';
+  activePhones.forEach(phone => {
+    const ds = getDeviceState(phone.id);
+    const card = document.createElement('div');
+    const isCool = ds.onCooldown;
+    card.style.cssText = `border-radius:12px;padding:12px 14px;border:2px solid ${isCool ? '#fed7aa' : '#bbf7d0'};background:${isCool ? '#fff7ed' : '#f0fdf4'};display:flex;flex-direction:column;gap:6px`;
+    const pct = Math.min(ds.batchSent / BATCH_LIMIT * 100, 100).toFixed(0);
+    const barColor = isCool ? '#f97316' : '#14b8a6';
+    card.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <span style="font-weight:700;font-size:.95rem;color:#1f2937">📱 Phone ${phone.id}</span>
+        <span style="font-size:.8rem;font-weight:600;color:${isCool ? '#ea580c' : '#16a34a'};background:${isCool ? '#ffedd5' : '#dcfce7'};padding:2px 8px;border-radius:999px">
+          ${isCool ? '⏸ Cooldown ' + ds.cooldownRemaining + 's' : '✉ Sending — ' + ds.batchSent + '/' + BATCH_LIMIT}
+        </span>
+      </div>
+      <div style="height:8px;background:#e5e7eb;border-radius:999px;overflow:hidden">
+        <div style="height:100%;width:${pct}%;background:${barColor};border-radius:999px;transition:width .4s"></div>
+      </div>
+      <p style="font-size:.8rem;color:#6b7280">${isCool ? 'Resuming in ' + ds.cooldownRemaining + ' seconds…' : 'Batch ' + ds.batchSent + ' of ' + BATCH_LIMIT + ' messages'}</p>`;
+    grid.appendChild(card);
+  });
+}
+
+function startCooldown(phoneId) {
+  const ds = getDeviceState(phoneId);
+  ds.onCooldown = true; ds.batchSent = 0; ds.cooldownRemaining = COOLDOWN_SECS;
+  addLogEntry('⏸️', `Phone ${phoneId} hit ${BATCH_LIMIT} msgs — cooling down 45 min`);
+  renderBatchGrid();
+  if (ds.cooldownTimer) clearInterval(ds.cooldownTimer);
+  ds.cooldownTimer = setInterval(() => {
+    if (paused) return;
+    ds.cooldownRemaining--;
+    renderBatchGrid();
+    if (ds.cooldownRemaining <= 0) {
+      clearInterval(ds.cooldownTimer);
+      ds.onCooldown = false;
+      addLogEntry('▶️', `Phone ${phoneId} cooldown done — resuming`);
+      renderBatchGrid();
+      if (sending && !paused) sendNextMessage();
+    }
+  }, 1000);
+}
+
+function pickAvailablePhone() {
+  const available = phones.filter(p => p.connected && !getDeviceState(p.id).onCooldown);
+  if (!available.length) return null;
+  return available[Math.floor(Math.random() * available.length)];
+}
+
+function sendNextMessage() {
+  if (paused || sendQueue.length === 0) {
+    if (sendQueue.length === 0 && sent >= total && total > 0) {
+      addLogEntry('🎉', 'All messages sent!');
+      btnStart.innerHTML = '✅ Complete';
+      btnStart.disabled = true; btnPause.disabled = true;
+      sending = false;
+      setBadge('Ready','#f0fdfa','#99f6e4','#0f766e','#14b8a6');
+      renderBatchGrid();
+    }
+    return;
+  }
+  const phone = pickAvailablePhone();
+  if (!phone) { setTimeout(sendNextMessage, 2000); return; } // wait for cooldown
+
+  const contact = sendQueue.shift();
+  const ds = getDeviceState(phone.id);
+  const msg = messageBody.value.replace(/\{\{name\}\}/g, contact.name || 'there');
+
+  socket.emit('send-message', { phoneId: phone.id, number: contact.phone, message: msg }, (res) => {
+    sent++;
+    ds.batchSent++;
+    phone.sentCount++;
+    if (res && res.success) {
+      addLogEntry('✅', `Sent to ${contact.name || contact.phone} via Phone ${phone.id}`);
+    } else {
+      addLogEntry('❌', `Failed: ${contact.name || contact.phone} — ${res ? res.error : 'unknown'}`);
+    }
+    updateProgress();
+    renderBatchGrid();
+    renderPhoneGrid();
+    if (ds.batchSent >= BATCH_LIMIT) startCooldown(phone.id);
+    if (sendQueue.length > 0 && !paused) {
+      sendTimer = setTimeout(sendNextMessage, MSG_INTERVAL);
+    } else if (sendQueue.length === 0) {
+      addLogEntry('🎉', 'All messages sent!');
+      btnStart.innerHTML = '✅ Complete';
+      btnStart.disabled = true; btnPause.disabled = true;
+      sending = false;
+      setBadge('Ready','#f0fdfa','#99f6e4','#0f766e','#14b8a6');
+    }
+  });
+}
+
+btnStart.addEventListener('click', () => {
+  if (sending && !paused) return;
+  if (!contacts.length) { alert('Please upload a contact list first.'); return; }
+  if (!phones.some(p => p.connected)) { alert('Please connect at least one WhatsApp device first.'); return; }
+  if (!messageBody.value.trim()) { alert('Please write a message first.'); return; }
+
+  if (paused) {
+    paused = false;
+    btnPause.disabled = false;
+    btnStart.innerHTML = `<svg class="w-7 h-7" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"/></svg> Sending…`;
+    setBadge('Sending','#fffbeb','#fcd34d','#92400e','#f59e0b');
+    sendNextMessage();
+    addLogEntry('▶️', 'Sending resumed');
+    return;
+  }
+  sending = true; paused = false; sent = 0;
+  sendQueue = [...contacts];
+  total = contacts.length;
+  updateProgress();
+  btnPause.disabled = false;
+  btnStart.innerHTML = `<svg class="w-7 h-7 animate-pulse" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"/></svg> Sending…`;
+  setBadge('Sending','#fffbeb','#fcd34d','#92400e','#f59e0b');
+  addLogEntry('🚀', `Sending started — ${total} messages to send`);
+  sendNextMessage();
+});
+
+btnPause.addEventListener('click', () => {
+  if (!sending || paused) return;
+  paused = true;
+  btnPause.disabled = true;
+  if (sendTimer) { clearTimeout(sendTimer); sendTimer = null; }
+  btnStart.innerHTML = `<svg class="w-7 h-7" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"/></svg> Resume Sending`;
+  setBadge('Paused','#f8fafc','#cbd5e1','#475569','#94a3b8');
+  addLogEntry('⏸️', 'Sending paused');
+});
+
+// ══════════════════════════════════════════════
+// INIT
+// ══════════════════════════════════════════════
+document.getElementById('batch-status-panel').style.display = 'none';
+renderPhoneGrid();
+updateProgress();
+</script>
+</body>
+</html>
